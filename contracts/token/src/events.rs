@@ -50,3 +50,43 @@ pub fn admin_transfer_proposed(env: &Env, admin: &Address, nominee: &Address, ex
     env.events()
         .publish((symbol_short!("admpropose"),), (admin.clone(), nominee.clone(), expiry));
 }
+
+/// Emits a `stklock` event when a staker locks tokens for boosted voting power.
+///
+/// Topics: `("stklock", staker)`  
+/// Data: `(amount: i128, unlock_time: u64, boost_bps: u32)`
+pub fn stake_locked(env: &Env, staker: &Address, amount: i128, unlock_time: u64, boost_bps: u32) {
+    env.events().publish(
+        (symbol_short!("stklock"), staker.clone()),
+        (amount, unlock_time, boost_bps),
+    );
+}
+
+/// Emits a `stkunstk` event when a staker withdraws locked tokens.
+///
+/// Topics: `("stkunstk", staker)`  
+/// Data: `(amount: i128, unlock_time: u64)`
+pub fn stake_unstaked(env: &Env, staker: &Address, amount: i128, unlock_time: u64) {
+    env.events().publish(
+        (symbol_short!("stkunstk"), staker.clone()),
+        (amount, unlock_time),
+    );
+}
+
+/// Emits a `stkboost` event when a staker's boosted balance is recomputed.
+///
+/// Topics: `("stkboost", staker)`  
+/// Data: `(locked_amount: i128, boosted_amount: i128, boost_bps: u32, unlock_time: u64)`
+pub fn stake_boost_updated(
+    env: &Env,
+    staker: &Address,
+    locked_amount: i128,
+    boosted_amount: i128,
+    boost_bps: u32,
+    unlock_time: u64,
+) {
+    env.events().publish(
+        (symbol_short!("stkboost"), staker.clone()),
+        (locked_amount, boosted_amount, boost_bps, unlock_time),
+    );
+}

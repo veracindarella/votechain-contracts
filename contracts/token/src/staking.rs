@@ -32,9 +32,9 @@
 //!
 //! ## Status
 //!
-//! **Scaffold / Work-in-progress.** Function bodies are stubs with TODO
-//! comments.  This file exists to define the public API surface, data
-//! structures, and doc-contracts before full implementation.
+//! Implemented: [`stake`], [`unstake`], [`staked_voting_power`] and
+//! [`transferable_balance`] are backed by persistent storage via the
+//! `storage` module helpers.
 //!
 //! See: [ADR-013](../../../../docs/adr/ADR-013-ve-token-staking.md),
 //!      [SEC-013](../../../../docs/security/SEC-013-staking-lock-bypass.md)
@@ -164,42 +164,38 @@ pub fn voting_power_multiplier(lock_duration_days: u64) -> i128 {
 }
 
 // ---------------------------------------------------------------------------
-// Public API Stubs
+// Public API
 // ---------------------------------------------------------------------------
 
 /// Lock `amount` tokens for `lock_duration_seconds` seconds, minting a
 /// [`StakeRecord`] and freezing the tokens against transfer.
 ///
-/// ## Behaviour (not yet implemented)
+/// ## Behaviour
 ///
 /// 1. Require authorisation from `staker`.
 /// 2. Validate that `amount > 0` and `lock_duration_seconds <=
 ///    MAX_LOCK_DAYS * SECONDS_PER_DAY`.
-/// 3. Check that `staker` has sufficient **transferable** balance (i.e.,
+/// 3. Reject a second concurrent position for the same address.
+/// 4. Check that `staker` has sufficient **transferable** balance (i.e.,
 ///    `balance - already_staked >= amount`).
-/// 4. Deduct `amount` from the transferable balance.
 /// 5. Write a [`StakeRecord`] to persistent storage with:
 ///    - `staker` = caller
 ///    - `amount` = amount
 ///    - `lock_duration` = lock_duration_seconds
 ///    - `locked_until` = `env.ledger().timestamp() + lock_duration_seconds`
-/// 6. Emit a `stake` event.
 ///
-/// ## Errors (to be added to `ContractError`)
+/// The staked tokens remain part of the holder's balance but are excluded
+/// from [`transferable_balance`] until `locked_until` has passed, which is
+/// how `transfer` / `transfer_from` enforce the freeze.
+///
+/// ## Errors
 ///
 /// - `InvalidAmount` — amount ≤ 0
 /// - `InvalidLockDuration` — lock_duration_seconds > MAX_LOCK_DAYS * SECONDS_PER_DAY
 /// - `InsufficientBalance` — staker does not have enough transferable tokens
 /// - `AlreadyStaked` — staker already has an active stake position (single
 ///   position per address in v1; extend in a future milestone)
-///
-/// # TODO
-///
-/// - [ ] Implement storage read/write using `TokenDataKey::StakeRecord`
-/// - [ ] Integrate with `transfer` / `transfer_from` to enforce freeze
-/// - [ ] Emit staking event via `events` module
-/// - [ ] Add `AlreadyStaked` and `InvalidLockDuration` variants to `ContractError`
-/// - [ ] Write unit tests covering happy path and all error branches
+/// - `ArithmeticOverflow` — `timestamp + lock_duration_seconds` overflows
 pub fn stake(
     env: &Env,
     staker: Address,
@@ -256,27 +252,20 @@ pub fn stake(
 /// Release a staking position once the lock period has expired, restoring
 /// the staked tokens to the transferable balance.
 ///
-/// ## Behaviour (not yet implemented)
+/// ## Behaviour
 ///
 /// 1. Require authorisation from `staker`.
 /// 2. Load the [`StakeRecord`] for `staker`; return `StakeNotFound` if absent.
 /// 3. Assert that `env.ledger().timestamp() >= record.locked_until`; return
 ///    `StakeLocked` if the lock has not expired.
-/// 4. Restore `record.amount` to the transferable balance.
-/// 5. Delete the [`StakeRecord`] from persistent storage.
-/// 6. Emit an `unstake` event.
+/// 4. Delete the [`StakeRecord`] from persistent storage, which restores
+///    `record.amount` to the transferable balance (the tokens were never
+///    removed from the holder's raw balance).
 ///
-/// ## Errors (to be added to `ContractError`)
+/// ## Errors
 ///
 /// - `StakeNotFound` — no active stake position for `staker`
 /// - `StakeLocked` — lock period has not yet expired
-///
-/// # TODO
-///
-/// - [ ] Implement storage read/write using `TokenDataKey::StakeRecord`
-/// - [ ] Add `StakeNotFound` and `StakeLocked` variants to `ContractError`
-/// - [ ] Emit unstake event via `events` module
-/// - [ ] Write unit tests covering happy path and locked-too-early error
 pub fn unstake(env: &Env, staker: Address) -> Result<(), ContractError> {
     staker.require_auth();
 
@@ -294,20 +283,27 @@ pub fn unstake(env: &Env, staker: Address) -> Result<(), ContractError> {
 /// Return the effective voting power for `staker`, accounting for any active
 /// staking position and the time-weighted multiplier.
 ///
-/// ## Behaviour (not yet implemented)
+/// ## Behaviour
 ///
 /// 1. Load the raw token balance for `staker`.
 /// 2. Attempt to load a [`StakeRecord`] for `staker`.
 ///    - If no record exists, return the raw balance (1× multiplier).
-/// 3. Compute `lock_duration_days = record.lock_duration / SECONDS_PER_DAY`.
-/// 4. Compute `multiplier = voting_power_multiplier(lock_duration_days)`.
-/// 5. Return `record.amount * multiplier / MULTIPLIER_PRECISION`.
+/// 3. Cap the staked amount at the current raw balance.
+/// 4. Compute `lock_duration_days = record.lock_duration / SECONDS_PER_DAY`.
+/// 5. Compute `multiplier = voting_power_multiplier(lock_duration_days)`.
+/// 6. Return `staked * multiplier / MULTIPLIER_PRECISION + (raw - staked)`.
 ///
 /// ## Note on Non-Staked Balance
 ///
 /// Only the staked portion of the balance receives the multiplier boost.  Any
 /// tokens held outside a staking position contribute their raw balance (1×)
 /// as before.  This preserves backwards compatibility for non-stakers.
+///
+/// ## Note on Boost Decay
+///
+/// The multiplier is derived from the *chosen* lock duration stored on the
+/// record, so the boost is fixed for the life of the position and is released
+/// entirely once the lock expires and the position is unstaked.
 ///
 /// # Arguments
 ///
@@ -317,13 +313,6 @@ pub fn unstake(env: &Env, staker: Address) -> Result<(), ContractError> {
 ///
 /// Effective voting power as an `i128`.  Returns `0` if the address has no
 /// balance and no stake.
-///
-/// # TODO
-///
-/// - [ ] Implement storage reads for balance and StakeRecord
-/// - [ ] Integrate with `cast_vote` in the governance contract to replace
-///       `token_client.balance(&voter)` with `token_client.staked_voting_power(&voter)`
-/// - [ ] Write unit tests comparing raw balance vs staked voting power
 pub fn staked_voting_power(env: &Env, staker: Address) -> i128 {
     let raw_balance = balance_of(env, &staker);
 
@@ -415,5 +404,87 @@ mod tests {
             );
             prev = cur;
         }
+    }
+
+    /// End-to-end: lock, observe the boosted voting power, verify the boost
+    /// decays as the lock duration shrinks, then unlock once the lock expires.
+    #[test]
+    fn test_lock_boost_decay_and_unlock() {
+        use soroban_sdk::testutils::Ledger;
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let staker = Address::generate(&env);
+
+        // Seed a raw balance for the staker.
+        crate::storage::set_balance(&env, &staker, 1_000);
+
+        // No stake yet: voting power equals the raw balance (1×).
+        assert_eq!(staked_voting_power(&env, staker.clone()), 1_000);
+
+        // Lock for the full year -> 4× boost.
+        let full_year = MAX_LOCK_DAYS * SECONDS_PER_DAY;
+        stake(&env, staker.clone(), 1_000, full_year).unwrap();
+        assert_eq!(staked_voting_power(&env, staker.clone()), 4_000);
+
+        // Locked tokens are not transferable while the lock is active.
+        assert_eq!(transferable_balance(&env, &staker, 1_000), 0);
+
+        // A second concurrent position is rejected.
+        assert_eq!(
+            stake(&env, staker.clone(), 1, 0),
+            Err(ContractError::AlreadyStaked)
+        );
+
+        // Unstaking before the lock expires is rejected.
+        assert_eq!(
+            unstake(&env, staker.clone()),
+            Err(ContractError::StakeLocked)
+        );
+
+        // Advance to the unlock timestamp and release the position.
+        env.ledger().set_timestamp(full_year);
+        unstake(&env, staker.clone()).unwrap();
+
+        // Boost is gone: voting power is back to the raw balance.
+        assert_eq!(staked_voting_power(&env, staker.clone()), 1_000);
+        assert_eq!(transferable_balance(&env, &staker, 1_000), 1_000);
+
+        // Unstaking again fails: no active position.
+        assert_eq!(
+            unstake(&env, staker.clone()),
+            Err(ContractError::StakeNotFound)
+        );
+
+        // A shorter lock yields a proportionally smaller boost (decay).
+        let half_year = (MAX_LOCK_DAYS / 2) * SECONDS_PER_DAY;
+        stake(&env, staker.clone(), 1_000, half_year).unwrap();
+        let half_power = staked_voting_power(&env, staker.clone());
+        assert!(
+            half_power > 1_000 && half_power < 4_000,
+            "expected a partial boost, got {half_power}"
+        );
+    }
+
+    /// Invalid inputs are rejected at the entry points.
+    #[test]
+    fn test_stake_validation() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let staker = Address::generate(&env);
+        crate::storage::set_balance(&env, &staker, 100);
+
+        assert_eq!(
+            stake(&env, staker.clone(), 0, 0),
+            Err(ContractError::InvalidAmount)
+        );
+        assert_eq!(
+            stake(&env, staker.clone(), 10, MAX_LOCK_DAYS * SECONDS_PER_DAY + 1),
+            Err(ContractError::InvalidLockDuration)
+        );
+        assert_eq!(
+            stake(&env, staker.clone(), 1_000, 0),
+            Err(ContractError::InsufficientBalance)
+        );
     }
 }

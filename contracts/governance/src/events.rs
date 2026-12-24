@@ -32,9 +32,9 @@ use soroban_sdk::{symbol_short, Address, Env, String};
 /// | extend_voting | `"vextend"`    | `id: u64`     | `(old_end_time, new_end_time): (u64, u64)`   |
 /// | cast_vote (comment) | `"vcomment"` | `id: u64` | `(voter, comment_hash): (Address, String)`   |
 /// | extend_timelock | `"tlextend"` | `id: u64`     | `(old_execute_after, new_execute_after): (u64, u64)` |
-/// | register_template | `"tmplreg"` | —           | `(admin: Address, template_id: String)`      |
-/// | remove_template | `"tmplrm"`   | —             | `(admin: Address, template_id: String)`      |
-/// | create_from_template | `"tmplus"` | `proposal_id: u64` | `(proposer: Address, template_id: String)` |
+/// | register_template | `"tmplreg"` | `template_id: String` | `admin: Address`                  |
+/// | remove_template   | `"tmplrm"`  | `template_id: String` | `admin: Address`                  |
+/// | create_from_template | `"tmplus"` | `id: u64` | `(proposer, template_id): (Address, String)` |
 /// | announce_pause | `"pausannc"`  | —             | `(admin: Address, enact_after: u64)`          |
 /// | pause         | `"paused"`     | —             | `admin: Address`                              |
 /// | unpause       | `"unpaused"`   | —             | `admin: Address`                              |
@@ -252,27 +252,27 @@ pub fn timelock_extended(env: &Env, id: u64, old_execute_after: u64, new_execute
 
 /// Emits a `tmplreg` event when an admin registers a proposal template.
 ///
-/// Topics: `("tmplreg",)`
-/// Data: `(admin: Address, template_id: String)`
+/// Topics: `("tmplreg", template_id)`
+/// Data: `admin: Address`
 pub fn template_registered(env: &Env, admin: &Address, template_id: &String) {
     env.events().publish(
-        (symbol_short!("tmplreg"),),
-        (admin.clone(), template_id.clone()),
+        (symbol_short!("tmplreg"), template_id.clone()),
+        admin.clone(),
     );
 }
 
 /// Emits a `tmplrm` event when an admin removes a proposal template.
 ///
-/// Topics: `("tmplrm",)`
-/// Data: `(admin: Address, template_id: String)`
+/// Topics: `("tmplrm", template_id)`
+/// Data: `admin: Address`
 pub fn template_removed(env: &Env, admin: &Address, template_id: &String) {
     env.events().publish(
-        (symbol_short!("tmplrm"),),
-        (admin.clone(), template_id.clone()),
+        (symbol_short!("tmplrm"), template_id.clone()),
+        admin.clone(),
     );
 }
 
-/// Emits a `tmclus` event when a proposal is created from a template.
+/// Emits a `tmplus` event when a proposal is created from a template.
 ///
 /// Topics: `("tmplus", proposal_id)`
 /// Data: `(proposer: Address, template_id: String)`

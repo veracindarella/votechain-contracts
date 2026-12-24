@@ -33,7 +33,6 @@
 //!
 //! See `docs/storage.md` for the full per-key reference (tier, payload type,
 //! TTL behaviour and the functions that read/write each key).
-=======
 
 use crate::staking::StakeRecord;
 use crate::types::{Allowance, ContractError, TokenDataKey};
@@ -67,7 +66,6 @@ const BALANCE_TTL_EXTEND_TO: u32 = 3_110_400;
 //
 //   TokenDataKey::Balance(owner)     – token balance per address
 //   TokenDataKey::StakeRecord(staker) – active stake record per staker
-=======
 //
 // TEMPORARY storage  – expires at the end of the ledger entry's TTL without
 //                      renewal. Suitable for short-lived approvals that do not
@@ -226,21 +224,33 @@ pub fn get_version(env: &Env) -> (u32, u32, u32) {
 /// SEC-013: Returns the active [`StakeRecord`] for `staker`, if any.
 ///
 /// Tier: persistent. Key: `TokenDataKey::StakeRecord(staker)`.
-/// Payload: [`StakeRecord`]. No explicit TTL bump is performed here.
+/// Payload: [`StakeRecord`]. The entry's TTL is bumped on every read so that
+/// long-lived locks do not expire while still active.
 pub fn get_stake_record(env: &Env, staker: &Address) -> Option<StakeRecord> {
-    env.storage()
-        .persistent()
-        .get(&TokenDataKey::StakeRecord(staker.clone()))
+    let key = TokenDataKey::StakeRecord(staker.clone());
+    let record = env.storage().persistent().get(&key);
+    if record.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            BALANCE_TTL_THRESHOLD,
+            BALANCE_TTL_EXTEND_TO,
+        );
+    }
+    record
 }
 
 /// SEC-013: Writes (or overwrites) the [`StakeRecord`] for `staker`.
 ///
 /// Tier: persistent. Key: `TokenDataKey::StakeRecord(staker)`.
-/// Payload: [`StakeRecord`]. No explicit TTL bump is performed here.
+/// Payload: [`StakeRecord`]. The entry's TTL is bumped on every write.
 pub fn set_stake_record(env: &Env, staker: &Address, record: &StakeRecord) {
-    env.storage()
-        .persistent()
-        .set(&TokenDataKey::StakeRecord(staker.clone()), record);
+    let key = TokenDataKey::StakeRecord(staker.clone());
+    env.storage().persistent().set(&key, record);
+    env.storage().persistent().extend_ttl(
+        &key,
+        BALANCE_TTL_THRESHOLD,
+        BALANCE_TTL_EXTEND_TO,
+    );
 }
 
 /// SEC-013: Deletes the [`StakeRecord`] for `staker` (called on full unstake).

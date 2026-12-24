@@ -81,6 +81,30 @@ pub struct Allowance {
     pub expiry_ledger: u32,
 }
 
+/// SEC-013: Active ve-token stake position for a single address.
+///
+/// The boosted voting weight of a position decays linearly from the full
+/// staked `amount` at `lock_start` down to zero at `locked_until`:
+///
+/// ```text
+/// boost = amount * (locked_until - now) / lock_duration
+/// ```
+///
+/// Stored in persistent storage keyed by `TokenDataKey::StakeRecord(Address)`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct StakeRecord {
+    /// Number of tokens locked in this position.
+    pub amount: i128,
+    /// Ledger timestamp (seconds) at which the lock was created.
+    pub lock_start: u64,
+    /// Total lock duration in seconds chosen by the staker.
+    pub lock_duration: u64,
+    /// Ledger timestamp (seconds) at which the lock expires and the tokens
+    /// become fully withdrawable.
+    pub locked_until: u64,
+}
+
 /// Storage key enum for the token contract.
 ///
 /// Every storage entry is keyed by a variant of this enum.  Because Soroban

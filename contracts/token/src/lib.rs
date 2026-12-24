@@ -297,6 +297,72 @@ impl TokenContract {
     pub fn unstake(env: Env, staker: Address) -> Result<(), ContractError> {
         staking::unstake(&env, staker)
     }
+
+    /// SEC-013 / ADR-013: Returns the boosted voting power of `staker`,
+    /// derived from the locked balance and the remaining lock duration.
+    ///
+    /// Returns `0` when `staker` has no active position or the lock has expired.
+    pub fn staked_voting_power(env: Env, staker: Address) -> i128 {
+        staking::voting_power(&env, &staker)
+    }
+
+    /// SEC-013 / ADR-013: Transfers `amount` tokens from `from` to `to`.
+    ///
+    /// Rejects any transfer that would move tokens currently locked in a
+    /// stake position before `locked_until` has passed.
+    ///
+    /// # Errors
+    /// - [`ContractError::InvalidAmount`] if `amount` is zero or negative.
+    /// - [`ContractError::InsufficientBalance`] if the transferable balance is
+    ///   less than `amount`.
+    /// - [`ContractError::StakeLocked`] if the locked tokens would be moved
+    ///   before the lock expires.
+    pub fn transfer(
+        env: Env,
+        from: Address,
+        to: Address,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        from.require_auth();
+        require_non_zero_address(&env, &from)?;
+        require_non_zero_address(&env, &to)?;
+        if amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        staking::require_transferable(&env, &from, amount)?;
+        storage::transfer(&env, &from, &to, amount)
+    }
+
+    /// SEC-013 / ADR-013: Transfers `amount` tokens from `from` to `to` on
+    /// behalf of `from`, consuming the spender's allowance.
+    ///
+    /// Rejects any transfer that would move tokens currently locked in a
+    /// stake position before `locked_until` has passed.
+    ///
+    /// # Errors
+    /// - [`ContractError::InvalidAmount`] if `amount` is zero or negative.
+    /// - [`ContractError::InsufficientAllowance`] if the allowance is too low.
+    /// - [`ContractError::InsufficientBalance`] if the transferable balance is
+    ///   less than `amount`.
+    /// - [`ContractError::StakeLocked`] if the locked tokens would be moved
+    ///   before the lock expires.
+    pub fn transfer_from(
+        env: Env,
+        spender: Address,
+        from: Address,
+        to: Address,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        spender.require_auth();
+        require_non_zero_address(&env, &spender)?;
+        require_non_zero_address(&env, &from)?;
+        require_non_zero_address(&env, &to)?;
+        if amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        staking::require_transferable(&env, &from, amount)?;
+        storage::transfer_from(&env, &spender, &from, &to, amount)
+    }
 }
 
 /// SEC-014: Test-only hook used by the reentrancy regression test to simulate a

@@ -248,6 +248,22 @@ pub trait TokenSupplyInterface {
     fn total_supply(env: Env) -> i128;
 }
 
+/// Optional client for querying a ve-token staking contract's boosted voting power.
+///
+/// The governance contract treats this as an optional integration: if the
+/// configured voting token does not expose `staked_voting_power` (or the call
+/// fails), the voting-weight calculation falls back to the raw token balance.
+#[contractclient(name = "VeTokenClient")]
+pub trait VeTokenInterface {
+    fn staked_voting_power(env: Env, voter: Address) -> i128;
+}
+
+/// Multiplier denominator for per-token voting weights (100 = 1x weight).
+const TOKEN_WEIGHT_DENOMINATOR: i128 = 100;
+
+/// Maximum number of tokens that may be registered for multi-asset voting.
+const MAX_VOTING_TOKENS: u32 = 16;
+
 #[contract]
 pub struct GovernanceContract;
 
@@ -320,6 +336,218 @@ impl GovernanceContract {
         set_contract_state(&env, &ContractState::Ready);
         events::contract_initialized(&env, &admin);
         Ok(())
+    }
+
+    /// Initialises the governance contract with a primary voting token plus a
+    /// list of additional tokens for multi-asset voting (ADR-005).
+    ///
+    /// Multi-asset voting is enabled by default when this entry point is used.
+    /// Each additional token is registered with a 1x multiplier (100).
+    ///
+    /// # Errors
+    /// Same as [`initialize`], plus:
+    /// - [`ContractError::InvalidAddress`] if any token address is the zero address.
+    /// - [`ContractError::TooManyVotingTokens`] if more than [`MAX_VOTING_TOKENS`]
+    ///   additional tokens are supplied.
+    pub fn initialize_with_tokens(
+        env: Env,
+        admin: Address,
+        voting_token: Address,
+        additional_tokens: Vec<Address>,
+        min_proposal_balance: i128,
+        proposal_cooldown: u64,
+        min_duration: u64,
+        max_duration: u64,
+        restrict_admin_vote: bool,
+        timelock_duration: u64,
+        max_active_proposals: u64,
+        min_quorum_bps: u32,
+    ) -> Result<(), ContractError> {
+        if additional_tokens.len() > MAX_VOTING_TOKENS {
+            return Err(ContractError::TooManyVotingTokens);
+        }
+        Self::initialize(
+            env.clone(),
+            admin,
+            voting_token.clone(),
+            min_proposal_balance,
+            proposal_cooldown,
+            min_duration,
+            max_duration,
+            restrict_admin_vote,
+            timelock_duration,
+            max_active_proposals,
+            min_quorum_bps,
+        )?;
+        for token_addr in additional_tokens.iter() {
+            require_non_zero_address(&env, &token_addr)?;
+            if token_addr == voting_token {
+                continue;
+            }
+            storage::add_voting_token(&env, &token_addr, TOKEN_WEIGHT_DENOMINATOR as u32);
+        }
+        storage::set_multi_asset_voting_enabled(&env, true);
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-asset voting API (ADR-005 / issue #684)
+    // -------------------------------------------------------------------------
+
+    /// Registers an additional token for multi-asset voting. Admin only.
+    ///
+    /// The token is registered with a 1x multiplier (100). Use
+    /// [`set_token_weight`] to adjust its weight.
+    ///
+    /// # Errors
+    /// - [`ContractError::NotAdmin`] if caller is not the admin.
+    /// - [`ContractError::ContractPaused`] if the contract is paused.
+    /// - [`ContractError::InvalidAddress`] if `token` is the zero address.
+    /// - [`ContractError::TooManyVotingTokens`] if the registry is full.
+    pub fn add_voting_token(
+        env: Env,
+        admin: Address,
+        token: Address,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        require_non_zero_address(&env, &admin)?;
+        require_non_zero_address(&env, &token)?;
+        if is_paused(&env) {
+            return Err(ContractError::ContractPaused);
+        }
+        if get_admin(&env)? != admin {
+            return Err(ContractError::NotAdmin);
+        }
+        if storage::voting_token_count(&env) >= MAX_VOTING_TOKENS {
+            return Err(ContractError::TooManyVotingTokens);
+        }
+        storage::add_voting_token(&env, &token, TOKEN_WEIGHT_DENOMINATOR as u32);
+        Ok(())
+    }
+
+    /// Removes a token from the multi-asset voting registry. Admin only.
+    ///
+    /// # Errors
+    /// - [`ContractError::NotAdmin`] if caller is not the admin.
+    /// - [`ContractError::ContractPaused`] if the contract is paused.
+    /// - [`ContractError::TokenNotRegistered`] if the token is not registered.
+    pub fn remove_voting_token(
+        env: Env,
+        admin: Address,
+        token: Address,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        require_non_zero_address(&env, &admin)?;
+        if is_paused(&env) {
+            return Err(ContractError::ContractPaused);
+        }
+        if get_admin(&env)? != admin {
+            return Err(ContractError::NotAdmin);
+        }
+        if !storage::remove_voting_token(&env, &token) {
+            return Err(ContractError::TokenNotRegistered);
+        }
+        Ok(())
+    }
+
+    /// Sets the weight multiplier (in basis points of 100 = 1x) for a registered
+    /// token. Admin only.
+    ///
+    /// # Errors
+    /// - [`ContractError::NotAdmin`] if caller is not the admin.
+    /// - [`ContractError::ContractPaused`] if the contract is paused.
+    /// - [`ContractError::TokenNotRegistered`] if the token is not registered.
+    pub fn set_token_weight(
+        env: Env,
+        admin: Address,
+        token: Address,
+        multiplier: u32,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        require_non_zero_address(&env, &admin)?;
+        if is_paused(&env) {
+            return Err(ContractError::ContractPaused);
+        }
+        if get_admin(&env)? != admin {
+            return Err(ContractError::NotAdmin);
+        }
+        if !storage::set_voting_token_weight(&env, &token, multiplier) {
+            return Err(ContractError::TokenNotRegistered);
+        }
+        Ok(())
+    }
+
+    /// Enables or disables multi-asset voting. Admin only.
+    ///
+    /// When disabled (the default), voting weight is derived solely from the
+    /// primary `voting_token` balance — the original single-token path.
+    pub fn set_multi_asset_voting_enabled(
+        env: Env,
+        admin: Address,
+        enabled: bool,
+    ) -> Result<(), ContractError> {
+        admin.require_auth();
+        require_non_zero_address(&env, &admin)?;
+        if is_paused(&env) {
+            return Err(ContractError::ContractPaused);
+        }
+        if get_admin(&env)? != admin {
+            return Err(ContractError::NotAdmin);
+        }
+        storage::set_multi_asset_voting_enabled(&env, enabled);
+        Ok(())
+    }
+
+    /// Returns whether multi-asset voting is currently enabled.
+    pub fn multi_asset_voting_enabled(env: Env) -> bool {
+        storage::is_multi_asset_voting_enabled(&env)
+    }
+
+    /// Returns the registered multi-asset voting tokens and their multipliers.
+    pub fn list_voting_tokens(env: Env) -> Vec<(Address, u32)> {
+        storage::list_voting_tokens(&env)
+    }
+
+    /// Computes a voter's raw voting weight for a proposal.
+    ///
+    /// When multi-asset voting is disabled (default), this is the voter's
+    /// balance of the primary voting token, with ve-token boosted power applied
+    /// when the token exposes `staked_voting_power`.
+    ///
+    /// When multi-asset voting is enabled, the weight is the sum over all
+    /// registered tokens (including the primary token) of
+    /// `balance * multiplier / 100`, saturating on overflow.
+    fn compute_voting_weight(env: &Env, voter: &Address) -> i128 {
+        if storage::is_multi_asset_voting_enabled(env) {
+            let mut total: i128 = 0;
+            for (token_addr, multiplier) in storage::list_voting_tokens(env).iter() {
+                let balance = Self::token_voting_balance(env, &token_addr, voter);
+                if balance <= 0 {
+                    continue;
+                }
+                let weighted = balance
+                    .saturating_mul(multiplier as i128)
+                    / TOKEN_WEIGHT_DENOMINATOR;
+                total = total.saturating_add(weighted);
+            }
+            return total;
+        }
+        match get_voting_token(env) {
+            Ok(token_addr) => Self::token_voting_balance(env, &token_addr, voter),
+            Err(_) => 0,
+        }
+    }
+
+    /// Returns the effective voting balance of `voter` for `token_addr`.
+    ///
+    /// Queries the token's `staked_voting_power` (ve-token boost, ADR-013) and
+    /// falls back to the raw token balance when the query is unavailable.
+    fn token_voting_balance(env: &Env, token_addr: &Address, voter: &Address) -> i128 {
+        let boosted = VeTokenClient::new(env, token_addr).try_staked_voting_power(voter);
+        if let Ok(Ok(power)) = boosted {
+            return power;
+        }
+        token::Client::new(env, token_addr).balance(voter)
     }
 
     /// Creates a new governance proposal.
@@ -2502,6 +2730,26 @@ impl GovernanceContract {
     /// - [`ContractError::TemplateNotFound`] if the template does not exist.
     pub fn get_template(env: Env, template_id: String) -> Result<ProposalTemplate, ContractError> {
         load_template(&env, &template_id)
+    }
+
+    /// Alias for [`register_template`] — admin-gated template creation.
+    pub fn create_template(
+        env: Env,
+        admin: Address,
+        template_id: String,
+        title: String,
+        description: String,
+        quorum: i128,
+        duration: u64,
+    ) -> Result<(), ContractError> {
+        Self::register_template(env, admin, template_id, title, description, quorum, duration)
+    }
+
+    /// Lists all registered proposal templates.
+    ///
+    /// Read-only; does not require auth.
+    pub fn list_templates(env: Env) -> Vec<ProposalTemplate> {
+        storage::list_templates(&env)
     }
 
     /// Creates a proposal from a registered template, merging template defaults

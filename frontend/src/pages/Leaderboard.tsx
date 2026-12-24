@@ -25,6 +25,8 @@ interface LeaderboardEntry {
   votes_cast: number;
   proposals_participated: number;
   total_weight_cast: number;
+  tier?: string;
+  badges?: string[];
 }
 
 interface LeaderboardResponse {
@@ -117,6 +119,29 @@ export default function Leaderboard() {
     return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
   }
 
+  function getTierLabel(entry: LeaderboardEntry): string {
+    if (entry.tier) return entry.tier;
+    // Fallback tier derived from rank when the API does not supply one.
+    const total = entries.length;
+    if (total === 0) return "—";
+    const pct = entry.rank / total;
+    if (pct <= 0.01) return "Top 1%";
+    if (pct <= 0.05) return "Top 5%";
+    if (pct <= 0.1) return "Top 10%";
+    if (pct <= 0.25) return "Top 25%";
+    return "Participant";
+  }
+
+  function getBadges(entry: LeaderboardEntry): string[] {
+    if (entry.badges && entry.badges.length > 0) return entry.badges;
+    // Fallback badges derived from activity when the API does not supply them.
+    const derived: string[] = [];
+    if (entry.proposals_participated >= 10) derived.push("Most Active");
+    if (entry.total_weight_cast >= 1000) derived.push("Heavyweight");
+    if (entry.votes_cast >= 25) derived.push("Dedicated Voter");
+    return derived;
+  }
+
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
@@ -162,6 +187,8 @@ export default function Leaderboard() {
                 <tr>
                   <th scope="col">Rank</th>
                   <th scope="col">Address</th>
+                  <th scope="col">Tier</th>
+                  <th scope="col">Badges</th>
                   <th scope="col">
                     <button
                       type="button"
@@ -216,14 +243,39 @@ export default function Leaderboard() {
                     <td>{entry.rank}</td>
                     <td>
                       <a
+                        href={`/voters/${entry.address}`}
+                        title={entry.address}
+                        aria-label={`View voter profile for ${entry.address}`}
+                      >
+                        {truncateAddress(entry.address)}
+                      </a>{" "}
+                      <a
                         href={getAccountExplorerUrl(entry.address)}
                         target="_blank"
                         rel="noreferrer"
                         title={entry.address}
                         aria-label={`View ${entry.address} on Stellar Explorer`}
                       >
-                        {truncateAddress(entry.address)}
+                        ↗
                       </a>
+                    </td>
+                    <td>
+                      <span className="tier-badge" data-tier={getTierLabel(entry)}>
+                        {getTierLabel(entry)}
+                      </span>
+                    </td>
+                    <td>
+                      {getBadges(entry).length > 0 ? (
+                        <span className="badge-list">
+                          {getBadges(entry).map((badge) => (
+                            <span key={badge} className="badge-chip" title={badge}>
+                              {badge}
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        <span aria-label="No badges">—</span>
+                      )}
                     </td>
                     <td>{entry.proposals_participated}</td>
                     <td>{fmtWeight(entry.total_weight_cast)}</td>

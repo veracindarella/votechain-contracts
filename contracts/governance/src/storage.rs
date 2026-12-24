@@ -699,7 +699,7 @@ pub fn decrement_active_proposals(env: &Env) {
 }
 
 // ---------------------------------------------------------------------------
-// Proposal template storage (issue #324)
+// Proposal template storage (issue #324, completed for #686)
 // ---------------------------------------------------------------------------
 
 /// Maximum byte length of a template ID string.
@@ -753,6 +753,56 @@ pub fn remove_template(env: &Env, template_id: &String) -> bool {
         env.storage().persistent().remove(&key);
     }
     existed
+}
+
+/// Returns the list of registered template IDs.
+///
+/// The index is maintained by [`register_template_id`] and
+/// [`unregister_template_id`]; callers that mutate templates should keep the
+/// index in sync.  Returns an empty vector if no templates have been
+/// registered.
+pub fn list_template_ids(env: &Env) -> Vec<String> {
+    env.storage()
+        .instance()
+        .get(&DataKey::TemplateIds)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+/// Adds `template_id` to the template ID index if it is not already present.
+pub fn register_template_id(env: &Env, template_id: &String) {
+    let mut ids = list_template_ids(env);
+    if !ids.contains(template_id) {
+        ids.push_back(template_id.clone());
+        env.storage().instance().set(&DataKey::TemplateIds, &ids);
+    }
+}
+
+/// Removes `template_id` from the template ID index if present.
+pub fn unregister_template_id(env: &Env, template_id: &String) {
+    let ids = list_template_ids(env);
+    let mut updated = Vec::new(env);
+    for id in ids.iter() {
+        if &id != template_id {
+            updated.push_back(id);
+        }
+    }
+    env.storage().instance().set(&DataKey::TemplateIds, &updated);
+}
+
+/// Enumerates all registered proposal templates.
+///
+/// Loads each template referenced by the template ID index.  Any index entry
+/// whose template record is missing is skipped rather than failing the whole
+/// listing, so a stale index entry cannot brick the listing.
+pub fn list_templates(env: &Env) -> Vec<ProposalTemplate> {
+    let ids = list_template_ids(env);
+    let mut templates = Vec::new(env);
+    for id in ids.iter() {
+        if let Ok(template) = load_template(env, &id) {
+            templates.push_back(template);
+        }
+    }
+    templates
 }
 
 /// Stores the minimum quorum floor (in basis points) in instance storage.

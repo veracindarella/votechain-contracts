@@ -324,29 +324,59 @@ pub struct PendingAction {
 
 /// Configuration for a voting token in multi-asset voting.
 /// Stores a token contract address and its relative weight multiplier.
+///
+/// # Weighting model (ADR-005)
+///
+/// A voter's effective voting power is the sum, over every registered token,
+/// of `balance(token) * weight_multiplier(token) / 100`.  A multiplier of
+/// `100` therefore represents 1x weight, `200` represents 2x, and so on.
+/// Multipliers must be strictly greater than zero
+/// ([`ContractError::InvalidWeightMultiplier`]).
+///
+/// # Migration from the single-token model
+///
+/// The single-token path (`DataKey::VotingToken`) remains the default.  When
+/// the [`DataKey::MultiAssetVotingEnabled`] flag is `false` (the default),
+/// only `VotingToken` is consulted and the registry below is ignored.  When
+/// the flag is enabled, the registry is consulted instead; the legacy
+/// `VotingToken` entry is retained for backward compatibility and is treated
+/// as the first registered token if the registry is empty.
 #[contracttype]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VotingTokenConfig {
     /// Address of the token contract (e.g., USDC, governance NFT)
     pub token_address: Address,
     /// Weight multiplier for votes from this token (e.g., 100 = 1x, 200 = 2x)
-    /// Allows different tokens to have different voting influence
+    /// Allows different tokens to have different voting influence.
+    /// Must be greater than zero.
     pub weight_multiplier: u64,
 }
 
 /// A pre-approved proposal template that standardises governance proposals.
 ///
-/// Registered by the admin via [`register_template`], templates store default
+/// Registered by the admin via `register_template`, templates store default
 /// values and a parameter schema that can be used to create proposals with
 /// `create_proposal_from_template`.
 ///
 /// # Storage
-/// Templates are stored in **persistent storage** keyed by their string ID,
-/// so they survive ledger expiry and persist until explicitly removed.
+/// Templates are stored in **persistent storage** keyed by their string ID
+/// (`DataKey::ProposalTemplate(String)`), so they survive ledger expiry and
+/// persist until explicitly removed.
+///
+/// # Lifecycle
+/// 1. Admin calls `register_template` with a [`ProposalTemplate`].
+/// 2. Anyone may enumerate templates via `list_templates` (see
+///    [`DataKey::TemplateIds`]) — the stored struct carries all metadata
+///    needed for listing (`template_id`, `title`, `registered_by`,
+///    `registered_at`).
+/// 3. Proposers instantiate a template with `create_proposal_from_template`,
+///    supplying [`TemplateProposalParams`] for any per-proposal overrides.
+/// 4. Admin may remove a template with `remove_template`.
 #[contracttype]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProposalTemplate {
     /// Unique human-readable identifier for the template (e.g. "treasury-allocation").
+    /// Must be non-empty and within the maximum template ID length.
     pub template_id: String,
     /// Default proposal title (may contain placeholder markers).
     pub title: String,
@@ -366,9 +396,12 @@ pub struct ProposalTemplate {
 
 /// Parameters supplied by a proposer when creating a proposal from a template.
 ///
-/// Fields set to `None` fall back to the template's default value.
+/// Every field is optional: a field set to `None` falls back to the
+/// corresponding default stored in the [`ProposalTemplate`].  A field set to
+/// `Some` overrides the template default for that proposal only; the template
+/// itself is never mutated.
 #[contracttype]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TemplateProposalParams {
     /// Overrides the template title if provided.
     pub title: Option<String>,
@@ -510,6 +543,19 @@ pub enum DataKey {
     /// and may also have a corresponding entry in `VotingTokens`.
     VotingTokens,
 
+    /// Feature flag enabling multi-asset voting (instance storage).
+    /// Key space: singleton — only one `MultiAssetVotingEnabled` entry exists.
+    /// Absence (or `false`) means the legacy single-token path via
+    /// `DataKey::VotingToken` is used, which remains the default.
+    MultiAssetVotingEnabled,
+
+    /// Per-token weight multiplier override for a registered token (persistent storage).
+    /// Key space: one entry per unique token address.
+    /// Mirrors the `weight_multiplier` field of the corresponding
+    /// [`VotingTokenConfig`] in `VotingTokens`; kept as a separate key so a
+    /// single token's weight can be updated without rewriting the whole list.
+    TokenWeight(Address),
+
     /// WASM hash of the contract version prior to the most recent upgrade (instance storage).
     /// Used for rollback verification. Cleared on re-upgrade.
     PreviousWasmHash,
@@ -530,6 +576,13 @@ pub enum DataKey {
     /// Key space: one entry per unique template ID string.
     /// See [`ProposalTemplate`] for the stored struct.
     ProposalTemplate(String),
+
+    /// Ordered list of registered template IDs (instance storage).
+    /// Key space: singleton — only one `TemplateIds` entry exists.
+    /// Used by `list_templates` to enumerate templates without scanning
+    /// persistent storage.  Entries are appended on registration and removed
+    /// on `remove_template`.
+    TemplateIds,
 
     /// Minimum quorum floor in basis points (instance storage).
     /// `0` means use the default of `MIN_QUORUM_BPS` (10 = 0.1% of supply).
@@ -655,6 +708,9 @@ pub struct ContractConfig {
     pub version: (u32, u32, u32),
     /// Minimum quorum floor in basis points (e.g. 10 = 0.1 % of total supply).
     pub min_quorum_bps: u32,
+    /// Whether multi-asset voting is enabled (feature flag).
+    /// `false` (the default) means the legacy single-token path is used.
+    pub multi_asset_voting_enabled: bool,
 }
 
 /// Returns `true` if `description` is an IPFS CID reference (starts with

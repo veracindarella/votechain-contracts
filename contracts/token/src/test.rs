@@ -760,6 +760,85 @@ fn test_stake_already_staked_reverts() {
     assert!(result.is_err());
 }
 
+// ── ADR-013: ve-token staking lifecycle ───────────────────────────────────────
+
+/// ADR-013: locking tokens for a chosen duration boosts voting power, the boost
+/// decays as the lock approaches expiry, transfers are blocked while locked,
+/// and unlocking after expiry restores the transferable balance.
+#[test]
+fn test_ve_token_lock_boost_decay_and_unlock() {
+    let (env, c) = setup();
+    let admin = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    c.initialize(&admin, &1_000);
+    c.transfer(&admin, &alice, &1_000);
+
+    // Lock the full balance for 365 days.
+    let lock_duration = 365 * 86_400;
+    c.stake(&alice, &1_000, &lock_duration);
+
+    // At full lock duration the boost is at its maximum (4x).
+    let power_at_lock = c.staked_voting_power(&alice);
+    assert_eq!(power_at_lock, 4_000);
+
+    // Transfers of locked tokens are blocked.
+    assert!(c.try_transfer(&alice, &bob, &1).is_err());
+    assert_eq!(c.balance(&alice), 1_000);
+
+    // Halfway through the lock the boost has decayed but is still above 1x.
+    env.ledger().with_mut(|l| l.timestamp += lock_duration / 2);
+    let power_halfway = c.staked_voting_power(&alice);
+    assert!(
+        power_halfway < power_at_lock,
+        "boost must decay as the lock approaches expiry"
+    );
+    assert!(
+        power_halfway > 1_000,
+        "boost must remain above the unboosted balance before expiry"
+    );
+
+    // Still locked: transfers remain blocked.
+    assert!(c.try_transfer(&alice, &bob, &1).is_err());
+
+    // Unstaking before expiry is rejected.
+    assert!(c.try_unstake(&alice).is_err());
+
+    // Advance past expiry and unlock.
+    env.ledger().with_mut(|l| l.timestamp += lock_duration);
+    c.unstake(&alice);
+
+    // Boost is gone and the full balance is transferable again.
+    assert_eq!(c.staked_voting_power(&alice), 0);
+    c.transfer(&alice, &bob, &1_000);
+    assert_eq!(c.balance(&alice), 0);
+    assert_eq!(c.balance(&bob), 1_000);
+}
+
+/// ADR-013: a shorter lock yields a smaller boost than a longer lock for the
+/// same staked amount.
+#[test]
+fn test_ve_token_boost_scales_with_lock_duration() {
+    let (env, c) = setup();
+    let admin = Address::generate(&env);
+    let short = Address::generate(&env);
+    let long = Address::generate(&env);
+    c.initialize(&admin, &2_000);
+    c.transfer(&admin, &short, &1_000);
+    c.transfer(&admin, &long, &1_000);
+
+    c.stake(&short, &1_000, &(30 * 86_400));
+    c.stake(&long, &1_000, &(365 * 86_400));
+
+    let short_power = c.staked_voting_power(&short);
+    let long_power = c.staked_voting_power(&long);
+    assert!(short_power >= 1_000);
+    assert!(
+        long_power > short_power,
+        "longer locks must produce a larger boost"
+    );
+}
+
 // ── end SC-017 ────────────────────────────────────────────────────────────────
 
 // ---------------------------------------------------------------------------

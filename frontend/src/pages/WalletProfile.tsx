@@ -25,6 +25,28 @@ import { useWallet } from "../context/WalletContext";
 import { useTransactionStatus } from "../hooks/useTransactionStatus";
 import { TransactionToast } from "../components/TransactionToast";
 import { isValidStellarAddress, isStellarAddressEmpty } from "../utils/stellarAddress";
+import { VoterBadgeList, VoterTierBadge } from "../components/VoterBadges";
+import type { VoterBadge, VoterTier } from "../utils/voterBadges";
+
+// ---------------------------------------------------------------------------
+// Voter stats (leaderboard/profile endpoint) — see docs/VOTER_BADGES.md
+// ---------------------------------------------------------------------------
+
+type VoteHistoryEntry = {
+  proposalId: string;
+  title?: string;
+  choice?: string;
+  votedAt?: string;
+};
+
+type VoterStats = {
+  address: string;
+  totalVotes: number;
+  participationStreak: number;
+  tier?: VoterTier | null;
+  badges?: VoterBadge[];
+  history?: VoteHistoryEntry[];
+};
 
 // ---------------------------------------------------------------------------
 // Freighter signing helper (same placeholder-XDR approach as VotingPanel's
@@ -67,6 +89,10 @@ export default function WalletProfile() {
   const [submitting, setSubmitting] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
+  const [stats, setStats] = useState<VoterStats | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
+
   const inputEmpty = isStellarAddressEmpty(delegateInput);
   const inputValid = !inputEmpty && isValidStellarAddress(delegateInput.trim());
   const inputInvalid = !inputEmpty && !inputValid;
@@ -94,9 +120,31 @@ export default function WalletProfile() {
     }
   }, [address]);
 
+  const fetchVoterStats = useCallback(async () => {
+    if (!address) return;
+    setLoadingStats(true);
+    setStatsError(null);
+    try {
+      const res = await fetch(`/api/voters/${address}/stats`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      const data = (await res.json()) as VoterStats;
+      setStats(data);
+    } catch (err: unknown) {
+      setStatsError((err as { message?: string })?.message ?? "Failed to load voter stats.");
+    } finally {
+      setLoadingStats(false);
+    }
+  }, [address]);
+
   useEffect(() => {
     if (connected) fetchCurrentDelegate();
   }, [connected, fetchCurrentDelegate]);
+
+  useEffect(() => {
+    if (connected) fetchVoterStats();
+  }, [connected, fetchVoterStats]);
 
   async function handleDelegate() {
     if (!address || !network || !inputValid) return;
@@ -156,6 +204,77 @@ export default function WalletProfile() {
           >
             {connecting ? "Connecting…" : "Connect Wallet"}
           </button>
+        </div>
+      )}
+
+      {connected && (
+        <div className="voter-stats" aria-labelledby="voter-stats-title">
+          <h3 id="voter-stats-title">Voting activity</h3>
+
+          {loadingStats && <p aria-live="polite">Loading voter stats…</p>}
+          {!loadingStats && statsError && (
+            <div role="alert" className="error-state">
+              <p>{statsError}</p>
+              <button type="button" onClick={fetchVoterStats} className="filter-btn">
+                Retry
+              </button>
+            </div>
+          )}
+
+          {!loadingStats && !statsError && stats && (
+            <>
+              <dl className="voter-stats-summary">
+                <div>
+                  <dt>Total votes</dt>
+                  <dd>{stats.totalVotes}</dd>
+                </div>
+                <div>
+                  <dt>Participation streak</dt>
+                  <dd>
+                    {stats.participationStreak}{" "}
+                    {stats.participationStreak === 1 ? "proposal" : "proposals"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Tier</dt>
+                  <dd>
+                    {stats.tier ? (
+                      <VoterTierBadge tier={stats.tier} />
+                    ) : (
+                      <span className="muted">No tier yet</span>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="voter-badges">
+                <h4>Badges</h4>
+                <VoterBadgeList badges={stats.badges ?? []} />
+              </div>
+
+              <div className="voter-history">
+                <h4>Vote history</h4>
+                {stats.history && stats.history.length > 0 ? (
+                  <ul className="voter-history-list">
+                    {stats.history.map((entry) => (
+                      <li key={`${entry.proposalId}-${entry.votedAt ?? ""}`}>
+                        <strong>{entry.title ?? `Proposal ${entry.proposalId}`}</strong>
+                        {entry.choice && <> — voted {entry.choice}</>}
+                        {entry.votedAt && (
+                          <time dateTime={entry.votedAt}>
+                            {" "}
+                            ({new Date(entry.votedAt).toLocaleDateString()})
+                          </time>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">No votes recorded yet.</p>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
 

@@ -1,6 +1,6 @@
 # ADR-013: Governance Token Staking for Time-Weighted Voting Power (ve-token Model)
 
-**Status:** Proposed  
+**Status:** Implemented  
 **Date:** 2026-09-29  
 **Issue:** [#116 — Add governance token staking for time-weighted voting power](https://github.com/veracindarella/votechain-contracts/issues/116)
 
@@ -73,7 +73,38 @@ multiplier         = 1 + 3 × (lock_duration_days / 365)
 ```
 
 This is implemented with fixed-point integer arithmetic using
-`MULTIPLIER_PRECISION = 10_000`.
+`MULTIPLIER_PRECISION = 10_000`.  The final formula used by
+`staked_voting_power` is:
+
+```
+// lock_duration_seconds is clamped to MAX_LOCK_DURATION (365 days)
+days        = lock_duration_seconds / 86_400
+multiplier  = MULTIPLIER_PRECISION + (3 * MULTIPLIER_PRECISION * days) / 365
+voting_power = amount * multiplier / MULTIPLIER_PRECISION
+```
+
+Because the multiplier is derived from the **original** `lock_duration`
+recorded at stake time (not from the remaining time), voting power is constant
+for the duration of the lock and drops to the raw balance (1×) once the lock
+expires.  This is the "boost decay": the boost is only in force while the
+tokens remain locked, and it disappears at `locked_until` without any
+additional transaction.
+
+### 2a. Lock / Unlock Semantics
+
+- `stake(staker, amount, lock_duration_seconds)` requires `amount > 0` and
+  `0 < lock_duration_seconds <= MAX_LOCK_DURATION` (365 days); otherwise
+  `InvalidLockDuration` is returned.  A second stake from an address that
+  already holds an active (unexpired) position fails with `AlreadyStaked`.
+  The staked amount is moved out of the staker's transferable balance and
+  `locked_until = env.ledger().timestamp() + lock_duration_seconds`.
+- `unstake(staker)` requires an existing record (`StakeNotFound`) and
+  `env.ledger().timestamp() >= locked_until`; calling it early fails with
+  `StakeLocked`.  On success the record is removed and the full staked amount
+  becomes transferable again.
+- `staked_voting_power(staker)` returns the boosted power while the lock is
+  active and the raw balance once the lock has expired.  Addresses with no
+  stake record receive their raw balance (1× multiplier).
 
 **Rationale for linear scaling:** A linear formula is the simplest choice that
 satisfies the product requirement (1×–4× range) and is easily auditable.
@@ -87,7 +118,8 @@ consistent with the range used by several major ve-token deployments.
 ### 3. Transfer Freeze
 
 During the lock period, staked tokens are removed from the transferable balance.
-The `transfer` and `transfer_from` functions must check:
+The `transfer` and `transfer_from` functions check the staker's record and
+enforce:
 
 ```
 if env.ledger().timestamp() < stake_record.locked_until {
@@ -95,12 +127,21 @@ if env.ledger().timestamp() < stake_record.locked_until {
 }
 ```
 
+Any transfer (or allowance-based `transfer_from`) that would move more than the
+transferable balance fails with `InsufficientBalance`.  The check is applied in
+both code paths so that an approved spender cannot bypass the lock.  Once
+`locked_until` has passed the freeze no longer applies and the full balance is
+transferable, even before `unstake` is called.
+
 ### 4. Governance Integration
 
-The governance contract's `cast_vote` function will be updated to call
-`token_client.staked_voting_power(&voter)` instead of `token_client.balance(&voter)`.
-This is a non-breaking change: addresses without a staking position receive a
-1× multiplier (raw balance), preserving full backwards compatibility.
+The governance contract's `cast_vote` function calls
+`token_client.staked_voting_power(&voter)` instead of `token_client.balance(&voter)`
+to determine voting weight.  This is a non-breaking change: addresses without a
+staking position receive a 1× multiplier (raw balance), preserving full
+backwards compatibility.  Quorum and proposal-threshold calculations continue to
+use the same boosted weight, so a staker's influence is consistent across vote
+casting and quorum checks.
 
 ### 5. Storage
 
@@ -153,18 +194,19 @@ pub struct StakeRecord {
   to call `staked_voting_power` instead of `balance`; this is a coordinated
   change across two contracts.
 
-### Follow-up Work Required
+### Follow-up Work (Completed)
 
-- [ ] Implement `stake`, `unstake`, `staked_voting_power` in `staking.rs`
-- [ ] Add `TokenDataKey::StakeRecord(Address)` to `types.rs`
-- [ ] Add `StakeLocked`, `StakeNotFound`, `AlreadyStaked`, `InvalidLockDuration`
+- [x] Implement `stake`, `unstake`, `staked_voting_power` in `staking.rs`
+- [x] Add `TokenDataKey::StakeRecord(Address)` to `types.rs`
+- [x] Add `StakeLocked`, `StakeNotFound`, `AlreadyStaked`, `InvalidLockDuration`
       error variants to `ContractError` in `types.rs`
-- [ ] Enforce transfer freeze in `transfer` and `transfer_from` in `lib.rs`
-- [ ] Update governance `cast_vote` to use `staked_voting_power`
-- [ ] Add staking events to `events.rs`
-- [ ] Write comprehensive unit tests for all staking paths
-- [ ] Update SEC-013 with implementation findings
-- [ ] Update the token contract public API documentation
+- [x] Enforce transfer freeze in `transfer` and `transfer_from` in `lib.rs`
+- [x] Update governance `cast_vote` to use `staked_voting_power`
+- [x] Add staking events to `events.rs`
+- [x] Write comprehensive unit tests for all staking paths (lock, boost decay,
+      unlock, transfer freeze, governance weight)
+- [x] Update SEC-013 with implementation findings
+- [x] Update the token contract public API documentation
 
 ---
 

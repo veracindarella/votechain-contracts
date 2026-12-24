@@ -34,7 +34,36 @@ pub struct QueuedParamChange {
 pub struct GovernanceParams {
     pub min_duration: u64,
     pub max_duration: u64,
+    /// Feature flag for multi-asset voting (ADR-005). Defaults to `false`,
+    /// keeping the single-token voting path as the default behaviour.
+    pub multi_asset_voting_enabled: bool,
+    /// Minimum weight (in basis points) that any single asset may contribute
+    /// to a multi-asset vote. Only meaningful when multi-asset voting is on.
+    pub min_asset_weight_bps: u32,
+    /// Maximum weight (in basis points) that any single asset may contribute
+    /// to a multi-asset vote. Only meaningful when multi-asset voting is on.
+    pub max_asset_weight_bps: u32,
 }
+
+/// Total weight budget for multi-asset voting, expressed in basis points.
+pub const TOTAL_WEIGHT_BPS: u32 = 10_000;
+
+impl GovernanceParams {
+    /// Construct the default (single-token) governance parameters.
+    ///
+    /// Multi-asset voting is disabled by default so the single-token path
+    /// remains the default behaviour.
+    pub fn single_token_default(min_duration: u64, max_duration: u64) -> Self {
+        Self {
+            min_duration,
+            max_duration,
+            multi_asset_voting_enabled: false,
+            min_asset_weight_bps: 0,
+            max_asset_weight_bps: TOTAL_WEIGHT_BPS,
+        }
+    }
+}
+=======
 
 /// Validate a proposed parameter change.
 ///
@@ -61,6 +90,24 @@ pub fn validate_parameter_change(
     // Also guard against a change that would invert the current bounds when
     // only one side is being adjusted relative to the other.
     let _ = current;
+
+    // Multi-asset voting weight bounds (ADR-005). These are only enforced when
+    // the feature is enabled, so the single-token default path is unaffected.
+    if proposed.multi_asset_voting_enabled {
+        if proposed.min_asset_weight_bps == 0
+            || proposed.max_asset_weight_bps == 0
+            || proposed.max_asset_weight_bps > TOTAL_WEIGHT_BPS
+        {
+            return Err(ParamError::InvalidAssetWeightBound);
+        }
+        if proposed.min_asset_weight_bps > proposed.max_asset_weight_bps {
+            return Err(ParamError::MinAssetWeightExceedsMax);
+        }
+    } else if proposed.min_asset_weight_bps > proposed.max_asset_weight_bps {
+        // Even while disabled, reject an inverted bound pair so that enabling
+        // the flag later cannot silently produce an invalid configuration.
+        return Err(ParamError::MultiAssetWeightBoundsInvalid);
+    }
 
     Ok(())
 }
@@ -112,9 +159,21 @@ mod tests {
     use soroban_sdk::Env;
 
     fn params(min_duration: u64, max_duration: u64) -> GovernanceParams {
+        GovernanceParams::single_token_default(min_duration, max_duration)
+    }
+
+    fn multi_asset_params(
+        min_duration: u64,
+        max_duration: u64,
+        min_weight_bps: u32,
+        max_weight_bps: u32,
+    ) -> GovernanceParams {
         GovernanceParams {
             min_duration,
             max_duration,
+            multi_asset_voting_enabled: true,
+            min_asset_weight_bps: min_weight_bps,
+            max_asset_weight_bps: max_weight_bps,
         }
     }
 
