@@ -28,7 +28,7 @@
     "redis": "6.4.0"
   },
   "devDependencies": {
-    "@pact-foundation/pact": "^13.1.4",
+    "@pact-foundation/pact": "^17.1.6",
     "@stryker-mutator/core": "^8.7.1",
     "@stryker-mutator/vitest-runner": "^8.7.1",
     "@types/cors": "^2.8.17",
