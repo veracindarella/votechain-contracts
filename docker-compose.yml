@@ -82,7 +82,7 @@ services:
       start_period: 15s
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     ports:
       - "5432:5432"
     environment:
@@ -168,7 +168,7 @@ services:
   # Persistent indexer database used by the scheduled pg_dump backup job and
   # the automated restore test (see infra/postgres/ and docs/runbooks/).
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     ports:
       - "5432:5432"
     environment:
